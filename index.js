@@ -6,6 +6,11 @@ const SECRET = process.env.LINE_CHANNEL_SECRET;
 const TOKEN = process.env.LINE_CHANNEL_ACCESS_TOKEN;
 
 const STOCK_URL = "https://bloxfruitsvalues.com/stock";
+const VALUE_PAGE_URLS = [
+  "https://bloxfruitsvalues.com/value-list/fruits",
+  "https://bloxfruitsvalues.com/value-list",
+  "https://bloxfruitsvalues.com/",
+];
 const LINE_REPLY_URL = "https://api.line.me/v2/bot/message/reply";
 
 const HEADERS = {
@@ -63,6 +68,9 @@ const FRUIT_JP = {
 
 let stockCache = null;
 let stockCacheAt = 0;
+
+let valueCache = null;
+let valueCacheAt = 0;
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -188,57 +196,6 @@ function extractJsonArrayAfter(text, key, fromIndex = 0) {
   return null;
 }
 
-function extractMirageArrays(text, searchLimit) {
-  const results = [];
-  const keyRegex = /"(?:mirage(?:Stock|Items)?|mirage_stock|mirage_items)"\s*:/gi;
-  let match;
-
-  while ((match = keyRegex.exec(text)) !== null) {
-    if (match.index >= searchLimit) break;
-
-    const arrStart = text.indexOf("[", match.index + match[0].length);
-    if (arrStart === -1 || arrStart >= searchLimit) continue;
-
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-
-    for (let i = arrStart; i < searchLimit; i++) {
-      const ch = text[i];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (ch === "\\") {
-        escaped = true;
-        continue;
-      }
-      if (ch === '"') {
-        inString = !inString;
-        continue;
-      }
-      if (inString) continue;
-      if (ch === "[") depth++;
-      if (ch === "]") {
-        depth--;
-        if (depth === 0) {
-          try {
-            const parsed = JSON.parse(text.slice(arrStart, i + 1));
-            if (Array.isArray(parsed)) {
-              results.push({ items: parsed, keyIndex: match.index });
-            }
-          } catch {
-            // Skip malformed mirage array
-          }
-          break;
-        }
-      }
-    }
-  }
-
-  return results;
-}
-
 function extractNextRestockAt(text, aroundIndex) {
   const windowStart = Math.max(0, aroundIndex - 500);
   const windowText = text.slice(windowStart, aroundIndex + 200);
@@ -306,8 +263,7 @@ async function getDealerStock() {
   const rotationsIndex = flight.indexOf('"rotations":');
   const searchLimit = rotationsIndex !== -1 ? rotationsIndex : flight.length;
 
-  const normalSections = [];
-  const mirageSections = [];
+  const sections = [];
   let searchPos = 0;
 
   while (searchPos < searchLimit) {
@@ -318,50 +274,31 @@ async function getDealerStock() {
     const normalizedItems = normalizeFruitItems(found.items);
 
     if (normalizedItems.length > 0) {
-      const contextWindow = flight.slice(
-        Math.max(0, found.keyIndex - 150),
-        found.keyIndex + 50
-      ).toLowerCase();
+      const contextWindow = flight
+        .slice(Math.max(0, found.keyIndex - 150), found.keyIndex + 50)
+        .toLowerCase();
       const hasFragmentUnit = normalizedItems.some(i =>
         String(i.unit).toLowerCase().includes("fragment")
       );
       const isMirage = hasFragmentUnit || contextWindow.includes("mirage");
 
-      const section = {
+      sections.push({
         title: isMirage ? "🌀 ミラージュディーラー" : "🏪 通常ディーラー",
         nextRestockJst: formatJstTime(nextAt),
         items: normalizedItems,
-      };
-
-      if (isMirage) {
-        mirageSections.push(section);
-      } else {
-        normalSections.push(section);
-      }
+      });
     }
 
     searchPos = found.nextIndex;
   }
 
-  for (const mArr of extractMirageArrays(flight, searchLimit)) {
-    const normalizedItems = normalizeFruitItems(mArr.items);
-    if (normalizedItems.length > 0) {
-      const nextAt = extractNextRestockAt(flight, mArr.keyIndex);
-      mirageSections.push({
-        title: "🌀 ミラージュディーラー",
-        nextRestockJst: formatJstTime(nextAt),
-        items: normalizedItems,
-      });
-    }
-  }
-
-  if (normalSections.length === 0 && mirageSections.length === 0) {
+  if (sections.length === 0) {
     throw new Error("Could not extract any stock items from Flight data");
   }
 
   const lines = ["🍈 現在のディーラー在庫", ""];
 
-  for (const sec of normalSections) {
+  for (const sec of sections) {
     lines.push(sec.title);
     for (const item of sec.items) {
       lines.push(
@@ -374,28 +311,91 @@ async function getDealerStock() {
     lines.push("");
   }
 
-  if (mirageSections.length > 0) {
-    for (const sec of mirageSections) {
-      lines.push(sec.title);
-      for (const item of sec.items) {
-        lines.push(
-          item.priceText ? `・${item.name} (${item.priceText})` : `・${item.name}`
-        );
-      }
-      if (sec.nextRestockJst) {
-        lines.push(`⏰ 次回更新予定: ${sec.nextRestockJst} (JST)`);
-      }
-      lines.push("");
-    }
-  } else {
-    lines.push("🌀 ミラージュディーラー");
-    lines.push("・現在在庫なし（または未出現）");
-  }
-
   const resultText = lines.join("\n").trim();
   stockCache = resultText;
   stockCacheAt = Date.now();
   return resultText;
+}
+
+// ==============================
+// FRUIT VALUES PARSER
+// ==============================
+
+function extractValuesFromFlight(flight, targetEnName) {
+  const escaped = targetEnName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const nameRegex = new RegExp(`"${escaped}"`, "i");
+  const match = nameRegex.exec(flight);
+  if (!match) return null;
+
+  const snippet = flight.slice(
+    Math.max(0, match.index - 120),
+    Math.min(flight.length, match.index + 500)
+  );
+
+  const normalMatch = snippet.match(
+    /"(?:normalValue|regularValue|physicalValue|tradeValue|value)"\s*:\s*("?[^",}\]]+"?)/i
+  );
+  const permMatch = snippet.match(
+    /"(?:permanentValue|permValue|permanent)"\s*:\s*("?[^",}\]]+"?)/i
+  );
+
+  const cleanVal = m => (m ? String(m[1]).replace(/^"|"$/g, "") : null);
+
+  return {
+    normal: cleanVal(normalMatch),
+    permanent: cleanVal(permMatch),
+  };
+}
+
+function formatTradeNumber(raw) {
+  if (!raw) return "不明";
+  if (/^\d+(\.\d+)?[KMB]$/i.test(raw)) return raw.toUpperCase();
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return raw;
+  if (num >= 1_000_000_000) {
+    return `${(num / 1_000_000_000).toFixed(2).replace(/\.?0+$/, "")}B`;
+  }
+  if (num >= 1_000_000) {
+    return `${(num / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  }
+  if (num >= 1_000) {
+    return `${(num / 1_000).toFixed(2).replace(/\.?0+$/, "")}K`;
+  }
+  return num.toLocaleString("ja-JP");
+}
+
+async function getAllFruitValuesText() {
+  if (!valueCache || Date.now() - valueCacheAt > 60000 * 5) {
+    let combinedFlight = "";
+    for (const url of VALUE_PAGE_URLS) {
+      try {
+        const res = await fetch(url, {
+          headers: HEADERS,
+          signal: AbortSignal.timeout(15000),
+        });
+        if (res.ok) {
+          const html = await res.text();
+          combinedFlight += "\n" + extractFlightText(html);
+        }
+      } catch {
+        // 取得できないURLはスキップ
+      }
+    }
+    valueCache = combinedFlight;
+    valueCacheAt = Date.now();
+  }
+
+  const lines = ["📊 ブロフル実の価値一覧", ""];
+
+  for (const [enName, jpName] of Object.entries(FRUIT_JP)) {
+    const info = extractValuesFromFlight(valueCache, enName);
+    const normalText = info?.normal ? formatTradeNumber(info.normal) : "-";
+    const permText = info?.permanent ? formatTradeNumber(info.permanent) : "-";
+
+    lines.push(`・${jpName} (${enName}): 通常 ${normalText} / 永久 ${permText}`);
+  }
+
+  return lines.join("\n").slice(0, 4900);
 }
 
 // ==============================
@@ -458,6 +458,20 @@ async function handleEvent(event) {
     return;
   }
 
+  if (message === "価値一覧" || message === "全価値" || command === "values") {
+    try {
+      const listText = await getAllFruitValuesText();
+      await replyMessage(event.replyToken, listText);
+    } catch (error) {
+      console.error("Values error:", error.stack || error);
+      await replyMessage(
+        event.replyToken,
+        "❌ 価値一覧を取得できませんでした。時間をおいて再度お試しください。"
+      );
+    }
+    return;
+  }
+
   if (message === "接続テスト") {
     await replyMessage(event.replyToken, "✅ Blox Fruits Botに接続できています！");
     return;
@@ -466,14 +480,14 @@ async function handleEvent(event) {
   if (message === "ヘルプ" || command === "help") {
     await replyMessage(
       event.replyToken,
-      "🍈 Blox Fruits Bot\n\n「ディーラー」→ 在庫確認\n「接続テスト」→ 接続確認"
+      "🍈 Blox Fruits Bot\n\n「ディーラー」→ 在庫確認\n「価値一覧」→ 実の価値一覧\n「接続テスト」→ 接続確認"
     );
     return;
   }
 
   await replyMessage(
     event.replyToken,
-    "メッセージありがとうございます！\n「ディーラー」と送ると在庫を確認できます。"
+    "メッセージありがとうございます！\n「ディーラー」で在庫、「価値一覧」で価値一覧を確認できます。"
   );
 }
 
