@@ -31,22 +31,16 @@ async function fetchStockPage() {
 
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      console.log(`Stock fetch attempt: ${attempt}/3`);
-
       const response = await fetch(STOCK_URL, {
         headers: HEADERS,
         signal: AbortSignal.timeout(15000),
       });
 
-      console.log("Stock HTTP status:", response.status);
-
       if (!response.ok) {
         throw new Error(`Stock HTTP ${response.status}`);
       }
 
-      const html = await response.text();
-      console.log("Stock HTML length:", html.length);
-      return html;
+      return await response.text();
     } catch (error) {
       lastError = error;
       console.error(`Stock fetch attempt ${attempt} failed:`, error.message);
@@ -61,10 +55,10 @@ async function fetchStockPage() {
 }
 
 // ==============================
-// NEXT.JS DATA EXTRACTION
+// NEXT.JS FLIGHT EXTRACTION
 // ==============================
 
-function flightText(html) {
+function extractFlightText(html) {
   let output = "";
 
   const scripts = html.matchAll(
@@ -84,43 +78,171 @@ function flightText(html) {
       } else if (typeof parsed === "string") {
         output += parsed + "\n";
       }
-    } catch (error) {
-      console.warn("Flight chunk parse skipped:", error.message);
+    } catch {
+      // Skip unparseable chunks
     }
   }
 
-  console.log("Flight text length:", output.length);
   return output;
 }
 
 // ==============================
-// STOCK STRUCTURE INSPECTION
+// JSON ARRAY EXTRACTION AROUND KEY
+// ==============================
+
+function extractJsonArrayAfter(text, key, fromIndex = 0) {
+  const keyIdx = text.indexOf(key, fromIndex);
+  if (keyIdx === -1) return null;
+
+  const arrStart = text.indexOf("[", keyIdx + key.length);
+  if (arrStart === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = arrStart; i < text.length; i++) {
+    const ch = text[i];
+
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+
+    if (inString) continue;
+
+    if (ch === "[") depth++;
+    if (ch === "]") {
+      depth--;
+      if (depth === 0) {
+        const rawSlice = text.slice(arrStart, i + 1);
+        try {
+          return {
+            items: JSON.parse(rawSlice),
+            nextIndex: i + 1,
+          };
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function extractNextRestockAt(text, aroundIndex) {
+  const windowStart = Math.max(0, aroundIndex - 500);
+  const windowText = text.slice(windowStart, aroundIndex + 200);
+  const match = windowText.match(/"next":\{"at":"([^"]+)"\}/);
+  return match ? match[1] : null;
+}
+
+function formatPrice(price) {
+  if (!price || price.amount == null) return "";
+  const num = Number(price.amount);
+  const formatted = Number.isFinite(num)
+    ? num.toLocaleString("en-US")
+    : String(price.amount);
+  return price.unit ? `${formatted} ${price.unit}` : formatted;
+}
+
+function formatJstTime(isoString) {
+  if (!isoString) return null;
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return isoString;
+
+  return new Intl.DateTimeFormat("ja-JP", {
+    timeZone: "Asia/Tokyo",
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
+// ==============================
+// STOCK PARSER
 // ==============================
 
 async function getDealerStock() {
   if (stockCache && Date.now() - stockCacheAt < 20000) {
-    console.log("Using cached dealer stock");
     return stockCache;
   }
 
-  console.log("Fetching dealer stock...");
-
   const html = await fetchStockPage();
-  const flight = flightText(html);
+  const flight = extractFlightText(html);
 
-  const markers = ["lastInStock", "settleUntil", '"items":'];
-  for (const marker of markers) {
-    const idx = flight.indexOf(marker);
-    console.log(`Marker "${marker}": index=${idx}`);
-    if (idx !== -1) {
-      console.log(
-        `Stock structure context (${marker}):`,
-        flight.slice(Math.max(0, idx - 300), idx + 800)
+  const sections = [];
+  let searchPos = 0;
+
+  while (searchPos < flight.length) {
+    const found = extractJsonArrayAfter(flight, '"items":', searchPos);
+    if (!found) break;
+
+    const keyPos = flight.indexOf('"items":', searchPos);
+    const nextAt = extractNextRestockAt(flight, keyPos);
+
+    // Filter out past rotation items if they appear inside "rotations"
+    const nearSlice = flight.slice(Math.max(0, keyPos - 120), keyPos);
+    const isPastRotation = nearSlice.includes('"state":"past"');
+
+    if (!isPastRotation && Array.isArray(found.items) && found.items.length > 0) {
+      const validItems = found.items.filter(
+        item => item && typeof item === "object" && typeof item.name === "string"
       );
+
+      if (validItems.length > 0) {
+        const units = validItems.map(i => i.price?.unit).filter(Boolean);
+        const isMirage = units.some(u => String(u).toLowerCase().includes("fragment"));
+
+        sections.push({
+          title: isMirage ? "🌀 Mirage Dealer" : "🏪 Normal Dealer",
+          nextRestockJst: formatJstTime(nextAt),
+          items: validItems.map(item => ({
+            name: item.name,
+            priceText: formatPrice(item.price),
+          })),
+        });
+      }
     }
+
+    searchPos = found.nextIndex;
   }
 
-  throw new Error("Diagnostic mode: stock structure logged");
+  if (sections.length === 0) {
+    throw new Error("Could not extract any stock items from Flight data");
+  }
+
+  const lines = ["🍈 現在のディーラー在庫", ""];
+
+  for (const sec of sections) {
+    lines.push(sec.title);
+    for (const item of sec.items) {
+      lines.push(
+        item.priceText ? `・${item.name} (${item.priceText})` : `・${item.name}`
+      );
+    }
+    if (sec.nextRestockJst) {
+      lines.push(`⏰ 次回更新予定: ${sec.nextRestockJst} (JST)`);
+    }
+    lines.push("");
+  }
+
+  const resultText = lines.join("\n").trim();
+  stockCache = resultText;
+  stockCacheAt = Date.now();
+  return resultText;
 }
 
 // ==============================
@@ -155,8 +277,6 @@ async function replyMessage(replyToken, message) {
     console.error("LINE reply error:", response.status, detail);
     throw new Error(`LINE reply failed: HTTP ${response.status}`);
   }
-
-  console.log("LINE reply successful.");
 }
 
 // ==============================
@@ -173,13 +293,13 @@ async function handleEvent(event) {
 
   if (message === "ディーラー" || command === "dealer") {
     try {
-      const stock = await getDealerStock();
-      await replyMessage(event.replyToken, JSON.stringify(stock));
+      const stockText = await getDealerStock();
+      await replyMessage(event.replyToken, stockText);
     } catch (error) {
       console.error("Dealer error:", error.stack || error);
       await replyMessage(
         event.replyToken,
-        "❌ ディーラー在庫を取得できませんでした。\n\nRender Logsで原因を確認してください。"
+        "❌ ディーラー在庫を取得できませんでした。時間をおいて再度お試しください。"
       );
     }
     return;
