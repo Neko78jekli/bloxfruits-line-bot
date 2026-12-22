@@ -1,3 +1,69 @@
+const FRUIT_JP = {
+  Rocket: "ロケット",
+  Spin: "スピン",
+  Blade: "ブレード",
+  Spring: "スプリング",
+  Bomb: "ボム",
+  Smoke: "スモーク",
+  Spike: "スパイク",
+  Flame: "フレイム",
+  Falcon: "ファルコン",
+  Eagle: "イーグル",
+  Ice: "アイス",
+  Sand: "サンド",
+  Dark: "ダーク",
+  Diamond: "ダイヤモンド",
+  Light: "ライト",
+  Rubber: "ラバー",
+  Barrier: "バリア",
+  Ghost: "ゴースト",
+  Magma: "マグマ",
+  Quake: "クエイク",
+  Buddha: "ブッダ",
+  Love: "ラブ",
+  Spider: "スパイダー",
+  Sound: "サウンド",
+  Phoenix: "フェニックス",
+  Portal: "ポータル",
+  Rumble: "ランブル",
+  Pain: "ペイン",
+  Blizzard: "ブリザード",
+  Gravity: "グラビティ",
+  Mammoth: "マンモス",
+  "T-Rex": "T-レックス",
+  Dough: "ドウ",
+  Shadow: "シャドウ",
+  Venom: "ベノム",
+  Control: "コントロール",
+  Gas: "ガス",
+  Spirit: "スピリット",
+  Leopard: "レオパード",
+  Yeti: "イエティ",
+  Kitsune: "キツネ",
+  Dragon: "ドラゴン",
+  Creation: "クリエイション",
+};
+
+function translateFruitName(name) {
+  const jp = FRUIT_JP[name];
+  return jp ? `${jp} (${name})` : name;
+}
+
+function formatPriceJp(price) {
+  if (!price || price.amount == null) return "";
+  const num = Number(price.amount);
+  const formatted = Number.isFinite(num)
+    ? num.toLocaleString("ja-JP")
+    : String(price.amount);
+
+  const unitLower = String(price.unit || "").toLowerCase();
+  let unitJp = price.unit || "";
+  if (unitLower === "beli") unitJp = "ベリー";
+  else if (unitLower.includes("fragment")) unitJp = "フラグメント";
+
+  return unitJp ? `${formatted} ${unitJp}` : formatted;
+}
+
 async function getDealerStock() {
   if (stockCache && Date.now() - stockCacheAt < 20000) {
     return stockCache;
@@ -29,11 +95,11 @@ async function getDealerStock() {
         const isMirage = units.some(u => String(u).toLowerCase().includes("fragment"));
 
         sections.push({
-          title: isMirage ? "🌀 Mirage Dealer" : "🏪 Normal Dealer",
+          title: isMirage ? "🌀 ミラージュディーラー" : "🏪 通常ディーラー",
           nextRestockJst: formatJstTime(nextAt),
           items: validItems.map(item => ({
-            name: item.name,
-            priceText: formatPrice(item.price),
+            name: translateFruitName(item.name),
+            priceText: formatPriceJp(item.price),
           })),
         });
       }
