@@ -102,86 +102,37 @@ function flightText(html) {
 }
 
 // ==============================
-// JSON OBJECT EXTRACTION
+// CANDIDATE ENDPOINT SEARCH
 // ==============================
 
-function extractObject(text, key) {
-  const index = text.indexOf(key);
+function findCandidatePaths(text) {
+  const matches = new Set();
+  const regex = /(?:https?:\/\/[^\s"'<>\\]+|\/(?:api|_next)[^\s"'<>\\]*)/gi;
 
-  if (index === -1) {
-    return null;
+  for (const match of text.matchAll(regex)) {
+    const candidate = match[0];
+    const lower = candidate.toLowerCase();
+
+    if (
+      lower.includes("api") ||
+      lower.includes("stock") ||
+      lower.includes("dealer") ||
+      lower.includes("fruit") ||
+      lower.includes("value") ||
+      lower.includes("bloxfruitsvalues")
+    ) {
+      matches.add(candidate.slice(0, 140));
+    }
+
+    if (matches.size >= 40) break;
   }
 
-  const start = text.indexOf("{", index);
-
-  if (start === -1) {
-    return null;
-  }
-
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-
-  for (let i = start; i < text.length; i++) {
-    const char = text[i];
-
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-
-    if (char === "\\") {
-      escaped = true;
-      continue;
-    }
-
-    if (char === '"') {
-      inString = !inString;
-      continue;
-    }
-
-    if (inString) continue;
-
-    if (char === "{") depth++;
-
-    if (char === "}") {
-      depth--;
-
-      if (depth === 0) {
-        try {
-          return JSON.parse(text.slice(start, i + 1));
-        } catch (error) {
-          console.error("Snapshot JSON parse failed:", error.message);
-          return null;
-        }
-      }
-    }
-  }
-
-  return null;
+  return [...matches];
 }
 
 // ==============================
 // STOCK DATA
 // ==============================
-
-function normalizeFruits(fruits, label) {
-  if (!Array.isArray(fruits)) {
-    throw new Error(`${label} fruits is not an array`);
-  }
-
-  return fruits.map(fruit => {
-    if (typeof fruit === "string") {
-      return fruit;
-    }
-
-    if (fruit && typeof fruit.name === "string") {
-      return fruit.name;
-    }
-
-    throw new Error(`${label} contains an invalid fruit entry`);
-  });
-}
 
 async function getDealerStock() {
   if (stockCache && Date.now() - stockCacheAt < 20000) {
@@ -194,56 +145,13 @@ async function getDealerStock() {
   const html = await fetchStockPage();
   const flight = flightText(html);
 
-  const keywords = ["normal", "mirage", "fruits", "dealer", "stock", "snapshot"];
-  for (const kw of keywords) {
-    const idx = flight.toLowerCase().indexOf(kw);
-    console.log(`Keyword "${kw}": index=${idx}`);
-    if (idx !== -1) {
-      console.log(`Context (${kw}):`, flight.slice(Math.max(0, idx - 120), idx + 300));
-    }
-  }
+  const combined = `${html}\n${flight}`;
+  const candidates = findCandidatePaths(combined);
 
-  let snapshot =
-    extractObject(flight, '"initialSnapshot"') ||
-    extractObject(html, '"initialSnapshot"');
+  console.log("Candidate URLs/paths count:", candidates.length);
+  console.log("Candidate URLs/paths:", JSON.stringify(candidates, null, 2));
 
-  if (!snapshot) {
-    console.error("Snapshot not found.");
-    console.error("Flight contains initialSnapshot:", flight.includes("initialSnapshot"));
-    throw new Error("initialSnapshot could not be found");
-  }
-
-  console.log("Snapshot found.");
-
-  if (!snapshot.normal || !snapshot.mirage) {
-    console.error("Snapshot keys:", Object.keys(snapshot));
-    throw new Error("Normal or Mirage data is missing");
-  }
-
-  const normal = normalizeFruits(
-    snapshot.normal.fruits,
-    "Normal"
-  );
-
-  const mirage = normalizeFruits(
-    snapshot.mirage.fruits,
-    "Mirage"
-  );
-
-  const result = {
-    normal,
-    mirage,
-    stale: Boolean(snapshot.stale),
-  };
-
-  stockCache = result;
-  stockCacheAt = Date.now();
-
-  console.log("Dealer stock successfully extracted.");
-  console.log("Normal fruits:", normal.join(", "));
-  console.log("Mirage fruits:", mirage.join(", "));
-
-  return result;
+  throw new Error("Diagnostic mode: candidate paths logged");
 }
 
 // ==============================
@@ -285,33 +193,6 @@ async function replyMessage(replyToken, message) {
 }
 
 // ==============================
-// FORMAT STOCK
-// ==============================
-
-function formatStock(stock) {
-  const normal = stock.normal.length
-    ? stock.normal.map(name => `・${name}`).join("\n")
-    : "在庫なし";
-
-  const mirage = stock.mirage.length
-    ? stock.mirage.map(name => `・${name}`).join("\n")
-    : "在庫なし";
-
-  return [
-    "🍈 Blox Fruits Dealer",
-    "",
-    "🟢 Normal Dealer",
-    normal,
-    "",
-    "🌌 Mirage Dealer",
-    mirage,
-    "",
-    stock.stale ? "⚠️ データが古い可能性があります。" : "",
-    "📡 Source: bloxfruitsvalues.com",
-  ].filter(Boolean).join("\n");
-}
-
-// ==============================
 // EVENT HANDLER
 // ==============================
 
@@ -341,7 +222,6 @@ async function handleEvent(event) {
 
   console.log("Received command:", command);
 
-  // Dealer command
   if (
     message === "ディーラー" ||
     command === "dealer"
@@ -350,12 +230,7 @@ async function handleEvent(event) {
 
     try {
       const stock = await getDealerStock();
-
-      await replyMessage(
-        event.replyToken,
-        formatStock(stock)
-      );
-
+      await replyMessage(event.replyToken, JSON.stringify(stock));
     } catch (error) {
       console.error("Dealer error:", error.stack || error);
 
@@ -368,17 +243,14 @@ async function handleEvent(event) {
     return;
   }
 
-  // Connection test
   if (message === "接続テスト") {
     await replyMessage(
       event.replyToken,
       "✅ Blox Fruits Botに接続できています！"
     );
-
     return;
   }
 
-  // Help
   if (
     message === "ヘルプ" ||
     command === "help"
@@ -387,7 +259,6 @@ async function handleEvent(event) {
       event.replyToken,
       "🍈 Blox Fruits Bot\n\n「ディーラー」→ 在庫確認\n「接続テスト」→ 接続確認"
     );
-
     return;
   }
 
