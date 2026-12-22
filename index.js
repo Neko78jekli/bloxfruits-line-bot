@@ -194,15 +194,14 @@ async function getDealerStock() {
   const html = await fetchStockPage();
   const flight = flightText(html);
 
-  console.log(
-    "HTML preview:",
-    html.slice(0, 3000)
-  );
-
-  console.log(
-    "Flight preview:",
-    flight.slice(0, 3000)
-  );
+  const keywords = ["normal", "mirage", "fruits", "dealer", "stock", "snapshot"];
+  for (const kw of keywords) {
+    const idx = flight.toLowerCase().indexOf(kw);
+    console.log(`Keyword "${kw}": index=${idx}`);
+    if (idx !== -1) {
+      console.log(`Context (${kw}):`, flight.slice(Math.max(0, idx - 120), idx + 300));
+    }
+  }
 
   let snapshot =
     extractObject(flight, '"initialSnapshot"') ||
