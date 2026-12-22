@@ -175,6 +175,7 @@ function extractJsonArrayAfter(text, key, fromIndex = 0) {
         try {
           return {
             items: JSON.parse(rawSlice),
+            keyIndex: keyIdx,
             nextIndex: i + 1,
           };
         } catch {
@@ -185,6 +186,57 @@ function extractJsonArrayAfter(text, key, fromIndex = 0) {
   }
 
   return null;
+}
+
+function extractMirageArrays(text, searchLimit) {
+  const results = [];
+  const keyRegex = /"(?:mirage(?:Stock|Items)?|mirage_stock|mirage_items)"\s*:/gi;
+  let match;
+
+  while ((match = keyRegex.exec(text)) !== null) {
+    if (match.index >= searchLimit) break;
+
+    const arrStart = text.indexOf("[", match.index + match[0].length);
+    if (arrStart === -1 || arrStart >= searchLimit) continue;
+
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+
+    for (let i = arrStart; i < searchLimit; i++) {
+      const ch = text[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (inString) continue;
+      if (ch === "[") depth++;
+      if (ch === "]") {
+        depth--;
+        if (depth === 0) {
+          try {
+            const parsed = JSON.parse(text.slice(arrStart, i + 1));
+            if (Array.isArray(parsed)) {
+              results.push({ items: parsed, keyIndex: match.index });
+            }
+          } catch {
+            // Skip malformed mirage array
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  return results;
 }
 
 function extractNextRestockAt(text, aroundIndex) {
@@ -228,6 +280,17 @@ function formatPriceJp(price) {
   return unitJp ? `${formatted} ${unitJp}` : formatted;
 }
 
+function normalizeFruitItems(rawItems) {
+  if (!Array.isArray(rawItems)) return [];
+  return rawItems
+    .filter(item => item && typeof item === "object" && typeof item.name === "string")
+    .map(item => ({
+      name: translateFruitName(item.name),
+      priceText: formatPriceJp(item.price),
+      unit: item.price?.unit || "",
+    }));
+}
+
 // ==============================
 // STOCK PARSER
 // ==============================
@@ -243,48 +306,62 @@ async function getDealerStock() {
   const rotationsIndex = flight.indexOf('"rotations":');
   const searchLimit = rotationsIndex !== -1 ? rotationsIndex : flight.length;
 
-  const sections = [];
+  const normalSections = [];
+  const mirageSections = [];
   let searchPos = 0;
 
   while (searchPos < searchLimit) {
     const found = extractJsonArrayAfter(flight, '"items":', searchPos);
     if (!found || found.nextIndex > searchLimit) break;
 
-    const keyPos = flight.indexOf('"items":', searchPos);
-    const nextAt = extractNextRestockAt(flight, keyPos);
+    const nextAt = extractNextRestockAt(flight, found.keyIndex);
+    const normalizedItems = normalizeFruitItems(found.items);
 
-    if (Array.isArray(found.items) && found.items.length > 0) {
-      const validItems = found.items.filter(
-        item => item && typeof item === "object" && typeof item.name === "string"
+    if (normalizedItems.length > 0) {
+      const contextWindow = flight.slice(
+        Math.max(0, found.keyIndex - 150),
+        found.keyIndex + 50
+      ).toLowerCase();
+      const hasFragmentUnit = normalizedItems.some(i =>
+        String(i.unit).toLowerCase().includes("fragment")
       );
+      const isMirage = hasFragmentUnit || contextWindow.includes("mirage");
 
-      if (validItems.length > 0) {
-        const units = validItems.map(i => i.price?.unit).filter(Boolean);
-        const isMirage = units.some(u =>
-          String(u).toLowerCase().includes("fragment")
-        );
+      const section = {
+        title: isMirage ? "🌀 ミラージュディーラー" : "🏪 通常ディーラー",
+        nextRestockJst: formatJstTime(nextAt),
+        items: normalizedItems,
+      };
 
-        sections.push({
-          title: isMirage ? "🌀 ミラージュディーラー" : "🏪 通常ディーラー",
-          nextRestockJst: formatJstTime(nextAt),
-          items: validItems.map(item => ({
-            name: translateFruitName(item.name),
-            priceText: formatPriceJp(item.price),
-          })),
-        });
+      if (isMirage) {
+        mirageSections.push(section);
+      } else {
+        normalSections.push(section);
       }
     }
 
     searchPos = found.nextIndex;
   }
 
-  if (sections.length === 0) {
+  for (const mArr of extractMirageArrays(flight, searchLimit)) {
+    const normalizedItems = normalizeFruitItems(mArr.items);
+    if (normalizedItems.length > 0) {
+      const nextAt = extractNextRestockAt(flight, mArr.keyIndex);
+      mirageSections.push({
+        title: "🌀 ミラージュディーラー",
+        nextRestockJst: formatJstTime(nextAt),
+        items: normalizedItems,
+      });
+    }
+  }
+
+  if (normalSections.length === 0 && mirageSections.length === 0) {
     throw new Error("Could not extract any stock items from Flight data");
   }
 
   const lines = ["🍈 現在のディーラー在庫", ""];
 
-  for (const sec of sections) {
+  for (const sec of normalSections) {
     lines.push(sec.title);
     for (const item of sec.items) {
       lines.push(
@@ -295,6 +372,24 @@ async function getDealerStock() {
       lines.push(`⏰ 次回更新予定: ${sec.nextRestockJst} (JST)`);
     }
     lines.push("");
+  }
+
+  if (mirageSections.length > 0) {
+    for (const sec of mirageSections) {
+      lines.push(sec.title);
+      for (const item of sec.items) {
+        lines.push(
+          item.priceText ? `・${item.name} (${item.priceText})` : `・${item.name}`
+        );
+      }
+      if (sec.nextRestockJst) {
+        lines.push(`⏰ 次回更新予定: ${sec.nextRestockJst} (JST)`);
+      }
+      lines.push("");
+    }
+  } else {
+    lines.push("🌀 ミラージュディーラー");
+    lines.push("・現在在庫なし（または未出現）");
   }
 
   const resultText = lines.join("\n").trim();
