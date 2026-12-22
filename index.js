@@ -15,29 +15,6 @@ const HEADERS = {
   "accept-language": "en-US,en;q=0.9",
 };
 
-const SAMPLE_FRUITS = [
-  "Kitsune",
-  "Dragon",
-  "Leopard",
-  "Dough",
-  "Mammoth",
-  "T-Rex",
-  "Spirit",
-  "Control",
-  "Venom",
-  "Shadow",
-  "Buddha",
-  "Portal",
-  "Sound",
-  "Rumble",
-  "Blizzard",
-  "Magma",
-  "Light",
-  "Flame",
-  "Ice",
-  "Rocket",
-];
-
 let stockCache = null;
 let stockCacheAt = 0;
 
@@ -68,14 +45,7 @@ async function fetchStockPage() {
       }
 
       const html = await response.text();
-
       console.log("Stock HTML length:", html.length);
-      console.log("Next.js detected:", html.includes("__next_f"));
-      console.log(
-        "initialSnapshot detected:",
-        html.includes("initialSnapshot")
-      );
-
       return html;
     } catch (error) {
       lastError = error;
@@ -120,33 +90,11 @@ function flightText(html) {
   }
 
   console.log("Flight text length:", output.length);
-
   return output;
 }
 
 // ==============================
-// FRUIT SCAN
-// ==============================
-
-function scanFruits(text) {
-  const hits = [];
-
-  for (const fruit of SAMPLE_FRUITS) {
-    const idx = text.indexOf(fruit);
-    if (idx !== -1) {
-      hits.push({
-        fruit,
-        index: idx,
-        context: text.slice(Math.max(0, idx - 60), idx + 120),
-      });
-    }
-  }
-
-  return hits;
-}
-
-// ==============================
-// STOCK DATA
+// STOCK STRUCTURE INSPECTION
 // ==============================
 
 async function getDealerStock() {
@@ -160,13 +108,19 @@ async function getDealerStock() {
   const html = await fetchStockPage();
   const flight = flightText(html);
 
-  const htmlHits = scanFruits(html);
-  const flightHits = scanFruits(flight);
+  const markers = ["lastInStock", "settleUntil", '"items":'];
+  for (const marker of markers) {
+    const idx = flight.indexOf(marker);
+    console.log(`Marker "${marker}": index=${idx}`);
+    if (idx !== -1) {
+      console.log(
+        `Stock structure context (${marker}):`,
+        flight.slice(Math.max(0, idx - 300), idx + 800)
+      );
+    }
+  }
 
-  console.log("HTML fruit hits:", JSON.stringify(htmlHits, null, 2));
-  console.log("Flight fruit hits:", JSON.stringify(flightHits, null, 2));
-
-  throw new Error("Diagnostic mode: fruit scan logged");
+  throw new Error("Diagnostic mode: stock structure logged");
 }
 
 // ==============================
@@ -198,9 +152,7 @@ async function replyMessage(replyToken, message) {
 
   if (!response.ok) {
     const detail = await response.text();
-
     console.error("LINE reply error:", response.status, detail);
-
     throw new Error(`LINE reply failed: HTTP ${response.status}`);
   }
 
@@ -212,64 +164,33 @@ async function replyMessage(replyToken, message) {
 // ==============================
 
 async function handleEvent(event) {
-  console.log("EVENT RECEIVED:", JSON.stringify({
-    type: event.type,
-    sourceType: event.source?.type,
-    messageType: event.message?.type,
-    messageText: event.message?.text,
-  }));
-
-  if (!event.replyToken) {
-    console.log("No reply token. Event skipped.");
+  if (!event.replyToken || event.message?.type !== "text") {
     return;
   }
 
-  if (event.message?.type !== "text") {
-    console.log("Non-text message skipped.");
-    return;
-  }
-
-  const message = event.message.text
-    .trim()
-    .replace(/\s+/g, "");
-
+  const message = event.message.text.trim().replace(/\s+/g, "");
   const command = message.toLowerCase();
 
-  console.log("Received command:", command);
-
-  if (
-    message === "ディーラー" ||
-    command === "dealer"
-  ) {
-    console.log("Dealer command detected.");
-
+  if (message === "ディーラー" || command === "dealer") {
     try {
       const stock = await getDealerStock();
       await replyMessage(event.replyToken, JSON.stringify(stock));
     } catch (error) {
       console.error("Dealer error:", error.stack || error);
-
       await replyMessage(
         event.replyToken,
         "❌ ディーラー在庫を取得できませんでした。\n\nRender Logsで原因を確認してください。"
       );
     }
-
     return;
   }
 
   if (message === "接続テスト") {
-    await replyMessage(
-      event.replyToken,
-      "✅ Blox Fruits Botに接続できています！"
-    );
+    await replyMessage(event.replyToken, "✅ Blox Fruits Botに接続できています！");
     return;
   }
 
-  if (
-    message === "ヘルプ" ||
-    command === "help"
-  ) {
+  if (message === "ヘルプ" || command === "help") {
     await replyMessage(
       event.replyToken,
       "🍈 Blox Fruits Bot\n\n「ディーラー」→ 在庫確認\n「接続テスト」→ 接続確認"
@@ -294,10 +215,7 @@ const server = http.createServer(async (req, res) => {
   ).pathname;
 
   if (req.method === "GET") {
-    res.writeHead(200, {
-      "Content-Type": "text/plain; charset=utf-8",
-    });
-
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
     return res.end("Blox Fruits Bot is running!");
   }
 
@@ -306,11 +224,8 @@ const server = http.createServer(async (req, res) => {
     return res.end("Not Found");
   }
 
-  console.log("Webhook request received.");
-
   try {
     const chunks = [];
-
     for await (const chunk of req) {
       chunks.push(chunk);
     }
@@ -319,7 +234,6 @@ const server = http.createServer(async (req, res) => {
     const signature = req.headers["x-line-signature"];
 
     if (!SECRET || !TOKEN || !signature) {
-      console.error("Webhook authentication settings missing.");
       res.writeHead(401);
       return res.end("Unauthorized");
     }
@@ -336,33 +250,21 @@ const server = http.createServer(async (req, res) => {
       actualBuffer.length !== expectedBuffer.length ||
       !crypto.timingSafeEqual(actualBuffer, expectedBuffer)
     ) {
-      console.error("Webhook signature verification failed.");
       res.writeHead(401);
       return res.end("Invalid signature");
     }
 
     const data = JSON.parse(body.toString("utf8"));
-
-    console.log(
-      "Webhook verified. Events:",
-      data.events?.length || 0
-    );
-
     res.writeHead(200);
     res.end("OK");
 
     for (const event of data.events || []) {
       handleEvent(event).catch(error => {
-        console.error(
-          "Event handling error:",
-          error.stack || error
-        );
+        console.error("Event handling error:", error.stack || error);
       });
     }
-
   } catch (error) {
     console.error("Webhook error:", error.stack || error);
-
     if (!res.headersSent) {
       res.writeHead(500);
       res.end("Internal Server Error");
@@ -370,13 +272,6 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// ==============================
-// START SERVER
-// ==============================
-
 server.listen(PORT, () => {
   console.log(`Bot running on port ${PORT}`);
-  console.log("Stock URL:", STOCK_URL);
-  console.log("LINE Secret configured:", Boolean(SECRET));
-  console.log("LINE Token configured:", Boolean(TOKEN));
 });
