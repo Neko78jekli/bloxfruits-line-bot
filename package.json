@@ -1,0 +1,11 @@
+{
+  "name": "bloxfruits-line-bot",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@line/bot-sdk": "^10.0.0"
+  }
+}
