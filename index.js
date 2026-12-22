@@ -66,6 +66,27 @@ const FRUIT_JP = {
   Creation: "クリエイション",
 };
 
+// 別名・表記ゆれ -> { label, baseEnName }
+const SPECIAL_DISPLAY_ITEMS = [
+  { label: "赤マグネット (Mammoth)", baseEnName: "Mammoth" },
+  { label: "マグネット (Mammoth)", baseEnName: "Mammoth" },
+  { label: "紫ランブル (Rumble)", baseEnName: "Rumble" },
+];
+
+const FRUIT_ALIASES = {
+  赤マグネット: "Mammoth",
+  マグネット: "Mammoth",
+  紫ランブル: "Rumble",
+  tレックス: "T-Rex",
+  trex: "T-Rex",
+  "t-rex": "T-Rex",
+  キツネ: "Kitsune",
+  ドラゴン: "Dragon",
+  マンモス: "Mammoth",
+  ランブル: "Rumble",
+  マグマ: "Magma",
+};
+
 let stockCache = null;
 let stockCacheAt = 0;
 
@@ -321,37 +342,51 @@ async function getDealerStock() {
 // FRUIT VALUES PARSER
 // ==============================
 
+function isValidTradeValueToken(token) {
+  if (!token) return false;
+  const cleaned = String(token).trim().replace(/^["']|["']$/g, "");
+  if (!cleaned) return false;
+  if (/^\d+(\.\d+)?[KMB]$/i.test(cleaned)) return true;
+  if (/^\d[\d,]*(\.\d+)?$/.test(cleaned)) return true;
+  return false;
+}
+
 function extractValuesFromFlight(flight, targetEnName) {
+  if (!flight || !targetEnName) return null;
+
   const escaped = targetEnName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const nameRegex = new RegExp(`"${escaped}"`, "i");
   const match = nameRegex.exec(flight);
   if (!match) return null;
 
   const snippet = flight.slice(
-    Math.max(0, match.index - 120),
-    Math.min(flight.length, match.index + 500)
+    Math.max(0, match.index - 80),
+    Math.min(flight.length, match.index + 450)
   );
 
   const normalMatch = snippet.match(
-    /"(?:normalValue|regularValue|physicalValue|tradeValue|value)"\s*:\s*("?[^",}\]]+"?)/i
+    /"(?:normalValue|regularValue|physicalValue|tradeValue|value)"\s*:\s*("?[^",}\]\s]+"?)/i
   );
   const permMatch = snippet.match(
-    /"(?:permanentValue|permValue|permanent)"\s*:\s*("?[^",}\]]+"?)/i
+    /"(?:permanentValue|permValue|permanent)"\s*:\s*("?[^",}\]\s]+"?)/i
   );
 
-  const cleanVal = m => (m ? String(m[1]).replace(/^"|"$/g, "") : null);
+  const rawNormal = normalMatch ? String(normalMatch[1]).replace(/^["']|["']$/g, "") : null;
+  const rawPerm = permMatch ? String(permMatch[1]).replace(/^["']|["']$/g, "") : null;
 
   return {
-    normal: cleanVal(normalMatch),
-    permanent: cleanVal(permMatch),
+    normal: isValidTradeValueToken(rawNormal) ? rawNormal : null,
+    permanent: isValidTradeValueToken(rawPerm) ? rawPerm : null,
   };
 }
 
 function formatTradeNumber(raw) {
-  if (!raw) return "不明";
-  if (/^\d+(\.\d+)?[KMB]$/i.test(raw)) return raw.toUpperCase();
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return raw;
+  if (!isValidTradeValueToken(raw)) return "-";
+  const cleaned = String(raw).trim().replace(/,/g, "");
+  if (/^\d+(\.\d+)?[KMB]$/i.test(cleaned)) return cleaned.toUpperCase();
+
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return "-";
   if (num >= 1_000_000_000) {
     return `${(num / 1_000_000_000).toFixed(2).replace(/\.?0+$/, "")}B`;
   }
@@ -364,35 +399,59 @@ function formatTradeNumber(raw) {
   return num.toLocaleString("ja-JP");
 }
 
-async function getAllFruitValuesText() {
-  if (!valueCache || Date.now() - valueCacheAt > 60000 * 5) {
-    let combinedFlight = "";
-    for (const url of VALUE_PAGE_URLS) {
-      try {
-        const res = await fetch(url, {
-          headers: HEADERS,
-          signal: AbortSignal.timeout(15000),
-        });
-        if (res.ok) {
-          const html = await res.text();
-          combinedFlight += "\n" + extractFlightText(html);
-        }
-      } catch {
-        // 取得できないURLはスキップ
-      }
-    }
-    valueCache = combinedFlight;
-    valueCacheAt = Date.now();
+async function fetchCombinedValueFlight() {
+  if (valueCache !== null && Date.now() - valueCacheAt < 60000 * 5) {
+    return valueCache;
   }
 
+  let combinedFlight = "";
+  for (const url of VALUE_PAGE_URLS) {
+    try {
+      const res = await fetch(url, {
+        headers: HEADERS,
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.ok) {
+        const html = await res.text();
+        combinedFlight += "\n" + extractFlightText(html);
+      }
+    } catch {
+      // 取得できないURLはスキップ
+    }
+  }
+
+  const mammothIdx = combinedFlight.indexOf("Mammoth");
+  if (mammothIdx !== -1) {
+    console.log(
+      "Mammoth flight debug:",
+      combinedFlight.slice(Math.max(0, mammothIdx - 120), mammothIdx + 300)
+    );
+  }
+
+  valueCache = combinedFlight;
+  valueCacheAt = Date.now();
+  return combinedFlight;
+}
+
+async function getAllFruitValuesText() {
+  const flight = await fetchCombinedValueFlight();
   const lines = ["📊 ブロフル実の価値一覧", ""];
 
   for (const [enName, jpName] of Object.entries(FRUIT_JP)) {
-    const info = extractValuesFromFlight(valueCache, enName);
+    const info = extractValuesFromFlight(flight, enName);
     const normalText = info?.normal ? formatTradeNumber(info.normal) : "-";
     const permText = info?.permanent ? formatTradeNumber(info.permanent) : "-";
-
     lines.push(`・${jpName} (${enName}): 通常 ${normalText} / 永久 ${permText}`);
+  }
+
+  lines.push("");
+  lines.push("【別名・表記ゆれ参考】");
+
+  for (const special of SPECIAL_DISPLAY_ITEMS) {
+    const info = extractValuesFromFlight(flight, special.baseEnName);
+    const normalText = info?.normal ? formatTradeNumber(info.normal) : "-";
+    const permText = info?.permanent ? formatTradeNumber(info.permanent) : "-";
+    lines.push(`・${special.label}: 通常 ${normalText} / 永久 ${permText}`);
   }
 
   return lines.join("\n").slice(0, 4900);
