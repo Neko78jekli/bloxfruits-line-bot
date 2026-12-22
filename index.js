@@ -15,6 +15,29 @@ const HEADERS = {
   "accept-language": "en-US,en;q=0.9",
 };
 
+const SAMPLE_FRUITS = [
+  "Kitsune",
+  "Dragon",
+  "Leopard",
+  "Dough",
+  "Mammoth",
+  "T-Rex",
+  "Spirit",
+  "Control",
+  "Venom",
+  "Shadow",
+  "Buddha",
+  "Portal",
+  "Sound",
+  "Rumble",
+  "Blizzard",
+  "Magma",
+  "Light",
+  "Flame",
+  "Ice",
+  "Rocket",
+];
+
 let stockCache = null;
 let stockCacheAt = 0;
 
@@ -102,32 +125,24 @@ function flightText(html) {
 }
 
 // ==============================
-// CANDIDATE ENDPOINT SEARCH
+// FRUIT SCAN
 // ==============================
 
-function findCandidatePaths(text) {
-  const matches = new Set();
-  const regex = /(?:https?:\/\/[^\s"'<>\\]+|\/(?:api|_next)[^\s"'<>\\]*)/gi;
+function scanFruits(text) {
+  const hits = [];
 
-  for (const match of text.matchAll(regex)) {
-    const candidate = match[0];
-    const lower = candidate.toLowerCase();
-
-    if (
-      lower.includes("api") ||
-      lower.includes("stock") ||
-      lower.includes("dealer") ||
-      lower.includes("fruit") ||
-      lower.includes("value") ||
-      lower.includes("bloxfruitsvalues")
-    ) {
-      matches.add(candidate.slice(0, 140));
+  for (const fruit of SAMPLE_FRUITS) {
+    const idx = text.indexOf(fruit);
+    if (idx !== -1) {
+      hits.push({
+        fruit,
+        index: idx,
+        context: text.slice(Math.max(0, idx - 60), idx + 120),
+      });
     }
-
-    if (matches.size >= 40) break;
   }
 
-  return [...matches];
+  return hits;
 }
 
 // ==============================
@@ -145,13 +160,13 @@ async function getDealerStock() {
   const html = await fetchStockPage();
   const flight = flightText(html);
 
-  const combined = `${html}\n${flight}`;
-  const candidates = findCandidatePaths(combined);
+  const htmlHits = scanFruits(html);
+  const flightHits = scanFruits(flight);
 
-  console.log("Candidate URLs/paths count:", candidates.length);
-  console.log("Candidate URLs/paths:", JSON.stringify(candidates, null, 2));
+  console.log("HTML fruit hits:", JSON.stringify(htmlHits, null, 2));
+  console.log("Flight fruit hits:", JSON.stringify(flightHits, null, 2));
 
-  throw new Error("Diagnostic mode: candidate paths logged");
+  throw new Error("Diagnostic mode: fruit scan logged");
 }
 
 // ==============================
